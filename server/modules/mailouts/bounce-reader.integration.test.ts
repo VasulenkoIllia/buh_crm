@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ensureBaseData } from "../../core/bootstrap.js";
 import { prisma } from "../../core/db.js";
-import { findRecipientByAddressBefore } from "./mailouts.repository.js";
+import { findLetterByAddressBefore } from "./mailouts.repository.js";
 import { sweepBounces } from "./mailouts.service.js";
 
 const fixture = (name: string) =>
@@ -21,9 +23,14 @@ const mailboxOf = (files: string[]) => async (_: unknown, since: number | null) 
 
 let accountId = "";
 let clientId = "";
+/** whoever pressed Send on the invoice letters here, and so the one told when one comes back */
+let senderId = "";
+const SENDER_EMAIL = "sender-bounce-reader@bounce-reader.local";
 
 /** Each case starts from an unread mailbox; one of them tests the bookmark on purpose. */
 async function freshMailbox() {
+  await prisma.notification.deleteMany({ where: { trigger: "invoice_not_delivered" } });
+  await prisma.invoiceLetter.deleteMany();
   await prisma.mailoutRecipient.deleteMany();
   await prisma.mailout.deleteMany();
   await prisma.deadEmailAddress.deleteMany();
@@ -54,6 +61,39 @@ async function letterTo(email: string, messageId: string | null) {
   });
 }
 
+/** A letter an invoice was emailed with (payments.md §12), sent `msAgo` before now. */
+async function invoiceLetterTo(email: string, messageId: string | null, msAgo = 60_000) {
+  const invoice = await prisma.invoice.create({
+    data: { number: `BR-${randomUUID().slice(0, 8)}`, clientId, amount: 45000 },
+  });
+  return prisma.invoiceLetter.create({
+    data: {
+      invoiceId: invoice.id,
+      email,
+      senderAccountId: accountId,
+      messageId,
+      sentById: senderId,
+      sentAt: new Date(Date.now() - msAgo),
+    },
+  });
+}
+
+/** The same report with its key taken out, as a server that strips `References:` sends it. */
+const withoutKey = (source: string) => source.replace(/^References:.*\r?\n/im, "");
+
+/** A mailbox holding these raw messages, for a report edited on the way in. */
+const mailboxHolding = (sources: string[]) => async (_: unknown, since: number | null) => ({
+  uidValidity: "42",
+  messages: sources
+    .map((source, i) => ({ uid: i + 1, source }))
+    .filter((m) => since === null || m.uid > since),
+});
+
+const noticesToSender = () =>
+  prisma.notification.findMany({
+    where: { trigger: "invoice_not_delivered", userId: senderId },
+  });
+
 /**
  * Take away only the client this file makes, and whatever has attached itself to it.
  *
@@ -67,11 +107,15 @@ async function forgetOurClient() {
   const ours = { email: "olena@example.com" };
   const client = await prisma.client.findFirst({ where: ours });
   if (!client) return;
+  await prisma.invoiceLetter.deleteMany({ where: { invoice: { clientId: client.id } } });
   await prisma.invoice.deleteMany({ where: { clientId: client.id } });
   await prisma.client.deleteMany({ where: ours });
 }
 
 beforeAll(async () => {
+  // seeds the notification policy rows, the new trigger's among them
+  await ensureBaseData();
+  await prisma.invoiceLetter.deleteMany();
   await prisma.mailoutRecipient.deleteMany();
   await prisma.mailout.deleteMany();
   await prisma.deadEmailAddress.deleteMany();
@@ -94,14 +138,29 @@ beforeAll(async () => {
     data: { firstName: "Olena", lastName: "Kovalenko", email: "olena@example.com" },
   });
   clientId = client.id;
+  await prisma.user.deleteMany({ where: { email: SENDER_EMAIL } });
+  const sender = await prisma.user.create({
+    data: {
+      firstName: "Iryna",
+      lastName: "Sender",
+      email: SENDER_EMAIL,
+      passwordHash: "-",
+      role: "user",
+      status: "active",
+    },
+  });
+  senderId = sender.id;
 });
 
 afterAll(async () => {
+  await prisma.notification.deleteMany({ where: { userId: senderId } });
+  await prisma.invoiceLetter.deleteMany();
   await prisma.mailoutRecipient.deleteMany();
   await prisma.mailout.deleteMany();
   await prisma.deadEmailAddress.deleteMany();
   await prisma.mailSenderAccount.deleteMany();
   await forgetOurClient();
+  await prisma.user.deleteMany({ where: { email: SENDER_EMAIL } });
 });
 
 describe("reading delivery reports back", () => {
@@ -214,12 +273,11 @@ describe("reading delivery reports back", () => {
     await freshMailbox();
     const row = await letterTo("bondarenko@yahoo.example", null);
     const now = new Date();
-    expect((await findRecipientByAddressBefore("BONDARENKO@yahoo.example", now))?.id).toBe(
-      row.id,
-    );
-    expect(await findRecipientByAddressBefore("bondarenk_@yahoo.example", now)).toBeNull();
-    expect(await findRecipientByAddressBefore("bondarenk%", now)).toBeNull();
-    expect(await findRecipientByAddressBefore("bondarenko@yahoo.example\\", now)).toBeNull();
+    const near = (email: string) => findLetterByAddressBefore(email, now, null);
+    expect((await near("BONDARENKO@yahoo.example"))?.id).toBe(row.id);
+    expect(await near("bondarenk_@yahoo.example")).toBeNull();
+    expect(await near("bondarenk%")).toBeNull();
+    expect(await near("bondarenko@yahoo.example\\")).toBeNull();
   });
 
   it("falls back to the latest letter that went out before the report", async () => {
@@ -237,9 +295,9 @@ describe("reading delivery reports back", () => {
     const latest = await sentAgo(60_000);
     await sentAgo(30_000, "failed");
     await sentAgo(-60_000); // after the report: a bounce never precedes its cause
-    expect((await findRecipientByAddressBefore("bondarenko@yahoo.example", report))?.id).toBe(
-      latest.id,
-    );
+    expect(
+      (await findLetterByAddressBefore("bondarenko@yahoo.example", report, null))?.id,
+    ).toBe(latest.id);
   });
 
   /** A mailbox that cannot be read must be visible as broken, not silently skipped. */
@@ -254,5 +312,113 @@ describe("reading delivery reports back", () => {
 
     const account = await prisma.mailSenderAccount.findUnique({ where: { id: accountId } });
     expect(account?.bounceError).toContain("username or password");
+  });
+});
+
+/** Letters invoices were emailed with (payments.md §12, 2026-12-04). */
+describe("reports about invoice letters", () => {
+  const GMAIL_KEY = "<73bf8371-7cd2-da08-0c14-519d947063c9@firm.example>";
+
+  it("matches the invoice letter by the key its report quotes, and tells whoever sent it", async () => {
+    await freshMailbox();
+    // an older mailout to the same inbox, from before letters carried keys: the address alone
+    // would have picked it, the key does not
+    const older = await letterTo("nosuchuser@gmail.example", null);
+    const letter = await invoiceLetterTo("nosuchuser@gmail.example", GMAIL_KEY, 30_000);
+
+    const [result] = await sweepBounces(mailboxOf(["gmail-550-5.1.1-no-such-user"]));
+    expect(result).toMatchObject({ matched: 1, unmatched: 0, retired: 1 });
+
+    const after = await prisma.invoiceLetter.findUniqueOrThrow({ where: { id: letter.id } });
+    expect(after.status).toBe("bounced");
+    expect(after.bounceKind).toBe("address");
+    expect(after.bouncedAt).not.toBeNull();
+    expect(after.reason).toContain("This address does not exist");
+    expect(
+      (await prisma.mailoutRecipient.findUnique({ where: { id: older.id } }))?.status,
+    ).toBe("sent");
+    expect(
+      await prisma.deadEmailAddress.findUnique({
+        where: { email: "nosuchuser@gmail.example" },
+      }),
+    ).not.toBeNull();
+
+    const { number } = await prisma.invoice.findUniqueOrThrow({
+      where: { id: letter.invoiceId },
+    });
+    const notices = await noticesToSender();
+    expect(notices).toHaveLength(1);
+    expect(notices[0].linkId).toBe(letter.invoiceId);
+    expect(notices[0].text).toBe(`Invoice ${number} did not reach Olena Kovalenko`);
+    expect(notices[0].reason).toBe("author");
+
+    // read again from the start, the same report tells nobody twice
+    await prisma.mailSenderAccount.update({
+      where: { id: accountId },
+      data: { bounceLastUid: null, bounceUidValidity: null },
+    });
+    await sweepBounces(mailboxOf(["gmail-550-5.1.1-no-such-user"]));
+    expect(await noticesToSender()).toHaveLength(1);
+  });
+
+  /**
+   * The report quotes a key no letter here carries: a letter this CRM keeps no row for. The last
+   * letter to that inbox carries another key, so it is not the one, and stays as it was.
+   */
+  it("never pins a report on a letter that carries another key", async () => {
+    await freshMailbox();
+    const mailout = await letterTo("nosuchuser@gmail.example", "<other-letter@firm.example>");
+    const invoiceLetter = await invoiceLetterTo(
+      "nosuchuser@gmail.example",
+      "<other-invoice@firm.example>",
+    );
+
+    const [result] = await sweepBounces(mailboxOf(["gmail-550-5.1.1-no-such-user"]));
+    expect(result).toMatchObject({ matched: 0, unmatched: 1, retired: 0 });
+    expect(
+      (await prisma.mailoutRecipient.findUnique({ where: { id: mailout.id } }))?.status,
+    ).toBe("sent");
+    expect(
+      (await prisma.invoiceLetter.findUnique({ where: { id: invoiceLetter.id } }))?.status,
+    ).toBe("sent");
+    expect(await noticesToSender()).toHaveLength(0);
+  });
+
+  it("falls back to the newest letter, an invoice's or a mailout's, when no key is quoted", async () => {
+    await freshMailbox();
+    const mailout = await letterTo("nosuchuser@gmail.example", "<mailout@firm.example>");
+    const invoiceLetter = await invoiceLetterTo(
+      "nosuchuser@gmail.example",
+      "<invoice@firm.example>",
+      30_000,
+    );
+
+    const report = withoutKey(fixture("gmail-550-5.1.1-no-such-user"));
+    expect(report).not.toMatch(/^References:/im);
+    const [result] = await sweepBounces(mailboxHolding([report]));
+    expect(result.matched).toBe(1);
+    expect(
+      (await prisma.invoiceLetter.findUnique({ where: { id: invoiceLetter.id } }))?.status,
+    ).toBe("bounced");
+    expect(
+      (await prisma.mailoutRecipient.findUnique({ where: { id: mailout.id } }))?.status,
+    ).toBe("sent");
+  });
+
+  /** A refused greeting is our relay's fault: the letter did not arrive, the address is fine. */
+  it("marks a refused greeting without retiring the address", async () => {
+    await freshMailbox();
+    const letter = await invoiceLetterTo(
+      "o.ooooo@ukr.example",
+      "<e8028cd9-3f68-f078-417c-78c9251d3b01@firm.example>",
+    );
+
+    const [result] = await sweepBounces(mailboxOf(["ukrnet-554-5.3.0-helo"]));
+    expect(result).toMatchObject({ matched: 1, retired: 0 });
+    const after = await prisma.invoiceLetter.findUniqueOrThrow({ where: { id: letter.id } });
+    expect(after.bounceKind).toBe("system");
+    expect(after.reason).toContain("the address itself may be fine");
+    expect(await prisma.deadEmailAddress.count()).toBe(0);
+    expect(await noticesToSender()).toHaveLength(1);
   });
 });

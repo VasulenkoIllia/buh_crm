@@ -12,6 +12,7 @@ import type {
 } from "@shared/schema/payment.js";
 import { deriveStatus, lineAmount, linesTotal } from "@shared/schema/payment.js";
 import { codeInSearch } from "@shared/schema/client.js";
+import { deliveryState } from "@shared/delivery.js";
 import type { Prisma, User } from "../../generated/prisma/client.js";
 import { config } from "../../core/config.js";
 import { dateToUtc, todayBusinessMs } from "../../core/dates.js";
@@ -133,6 +134,25 @@ export function toInvoiceDto(
       source: p.source,
       createdAt: p.createdAt.toISOString(),
     })),
+    letters: inv.letters.map(toLetterDto),
+  };
+}
+
+/** One letter as the card tells it: by `deliveryState()`, the rule a mailout's letter is told by. */
+function toLetterDto(letter: repo.InvoiceRecord["letters"][number]) {
+  const sentAt = letter.sentAt.toISOString();
+  return {
+    id: letter.id,
+    to: letter.email,
+    mailbox: letter.senderAccount.name,
+    sentAt,
+    sentByName: personName(letter.sentBy),
+    delivery: deliveryState({
+      status: letter.status,
+      sentAt,
+      mailboxCheckedAt: letter.senderAccount.bounceCheckedAt?.toISOString() ?? null,
+    }),
+    reason: letter.reason,
   };
 }
 

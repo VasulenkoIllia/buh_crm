@@ -30,8 +30,9 @@ BEGIN;
 -- dump, leaving the server neither reset nor updated.
 --
 -- Campaign before EmailTemplate for the same reason (Campaign.templateId is RESTRICT).
--- MailSenderAccount is NOT here (see the header): the mailbox is configuration, and the three
--- tables that point at it — EmailTemplate, Mailout, Campaign — are all emptied just above it.
+-- MailSenderAccount is NOT here (see the header): the mailbox is configuration, and the tables that
+-- point at it — EmailTemplate, Mailout, Campaign here, InvoiceLetter with the invoices below — are
+-- all emptied.
 DELETE FROM "MailoutRecipient";
 DELETE FROM "CampaignRecipient";
 DELETE FROM "CampaignDate";
@@ -69,6 +70,8 @@ DELETE FROM "InvoiceLine";
 -- the newest is Settings → System's "last webhook", which would otherwise read as a dead endpoint.
 DELETE FROM "StripeEvent" WHERE "invoiceId" IS NOT NULL;
 DELETE FROM "StripeCheckout";
+-- The letters invoices were emailed with (payments.md §12). RESTRICT to the invoice, so before it.
+DELETE FROM "InvoiceLetter";
 DELETE FROM "Invoice";
 DELETE FROM "SubscriptionPeriod";
 DELETE FROM "Subscription";

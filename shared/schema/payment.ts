@@ -2,6 +2,7 @@ import { z } from "zod";
 import { isPastBusinessDate, localBusinessTodayMs } from "../dates.js";
 import { money, paginated, uuid } from "./common.js";
 import {
+  deliveryStateSchema,
   invoiceDelivery,
   invoiceLineUnit,
   invoiceStatus,
@@ -72,6 +73,23 @@ export function lineAmount(quantity: number | null, unitRate: number | null): nu
 export const linesTotal = (lines: { amount: number }[]) =>
   lines.reduce((sum, l) => sum + l.amount, 0);
 
+/**
+ * One letter the invoice was emailed with (payments.md §12). `delivery` is worked out on the
+ * server by `deliveryState()`, the same rule a mailout's letter is told by.
+ */
+export const invoiceLetterSchema = z.object({
+  id: uuid,
+  /** the address it went to, as it was then */
+  to: z.string(),
+  mailbox: z.string(),
+  sentAt: z.iso.datetime(),
+  sentByName: z.string(),
+  delivery: deliveryStateSchema,
+  /** why it did not arrive, already a sentence; null while nothing came back */
+  reason: z.string().nullable(),
+});
+export type InvoiceLetter = z.infer<typeof invoiceLetterSchema>;
+
 export const invoiceSchema = z.object({
   id: uuid,
   number: z.string().min(1),
@@ -121,6 +139,8 @@ export const invoiceSchema = z.object({
   /** the breakdown; empty = a single amount, which is how every invoice looked before lines */
   lines: z.array(invoiceLineSchema),
   payments: z.array(paymentSchema),
+  /** the letters it was emailed with, newest first; empty when it never went by email */
+  letters: z.array(invoiceLetterSchema),
 });
 export type Invoice = z.infer<typeof invoiceSchema>;
 

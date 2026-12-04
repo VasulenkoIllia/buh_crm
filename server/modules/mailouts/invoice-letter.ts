@@ -5,9 +5,10 @@
  * it is addressed to, its PDF and its sent mark. This file is the one door Payments sends through,
  * and it knows of the invoice only the values it is handed.
  *
- * Not a mailout: no `Mailout` row and no recipient log, because the invoice's sent mark and the
- * activity log are its record (owner). It goes inside the request, since a person is waiting on one
- * letter and has to hear at once when it did not go.
+ * Not a mailout: no `Mailout` row and no recipient log. Its record is the invoice's own: the sent
+ * mark, the activity row and an `InvoiceLetter` row, which Payments writes from what this returns
+ * and the bounce reader marks when a report comes back (2026-12-04). It goes inside the request,
+ * since a person is waiting on one letter and has to hear at once when it did not go.
  *
  * Always transactional (§2): a client who unsubscribed from news still gets their bill, and the
  * letter carries no unsubscribe link and no postal address. Always from the mailbox marked for
@@ -55,6 +56,16 @@ export interface InvoiceLetterPreview {
   html: string | null;
   /** why it cannot go; null = it can */
   blockedReason: string | null;
+}
+
+/** What went, for the caller's record: the letter's row is written beside the sent mark. */
+export interface SentInvoiceLetter {
+  to: string;
+  /** the mailbox's name, for the activity row */
+  mailbox: string;
+  senderAccountId: string;
+  /** the key a bounce quotes back; null when the transport reported none */
+  messageId: string | null;
 }
 
 type Template = NonNullable<Awaited<ReturnType<typeof repo.findInvoiceTemplate>>>;
@@ -201,15 +212,16 @@ export async function previewInvoiceLetter(
 export async function sendInvoiceLetter(
   req: InvoiceLetterRequest,
   drawPdf: () => Promise<{ filename: string; content: Buffer }>,
-): Promise<{ to: string; mailbox: string }> {
+): Promise<SentInvoiceLetter> {
   const { draft: d, preview } = await draft(req);
   if (!d) throw new ValidationError(preview.blockedReason ?? "This invoice cannot be emailed");
 
   const { smtp } = d;
   const [logo, pdf] = await Promise.all([loadLogo(d.firm), drawPdf()]);
   const letter = letterOf(d, cidSrc(logo));
+  let messageId: string | null;
   try {
-    const messageId = await sendRawEmail({
+    messageId = await sendRawEmail({
       to: d.to,
       ...letter,
       from: fromHeader(d.account),
@@ -220,8 +232,7 @@ export async function sendInvoiceLetter(
         { filename: pdf.filename, content: pdf.content, contentType: "application/pdf" },
       ],
     });
-    // no recipient row holds it (payments.md §12), so the server log is where a bounce that
-    // quotes it can be traced back to this letter
+    // the caller writes the letter's row; this line is the trace if that write fails
     console.info(
       `[mailouts] invoice letter sent, account=${d.account.id} id=${messageId ?? "-"}`,
     );
@@ -233,5 +244,5 @@ export async function sendInvoiceLetter(
     );
     throw cannotSend(failure.message);
   }
-  return { to: d.to, mailbox: d.account.name };
+  return { to: d.to, mailbox: d.account.name, senderAccountId: d.account.id, messageId };
 }

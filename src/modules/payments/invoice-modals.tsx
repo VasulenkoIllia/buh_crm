@@ -26,6 +26,7 @@ import {
 } from "./payments.api";
 import { useClient } from "@/modules/clients";
 import { BillToLine, useBillTo } from "./bill-to-field";
+import { InvoiceLetters } from "./invoice-letters";
 import { InvoicePdfActions } from "./invoice-pdf-actions";
 import { AttachJob } from "./job-picker";
 import {
@@ -316,6 +317,8 @@ export function InvoiceModal({
                   </div>
                 )}
               </div>
+
+              <InvoiceLetters invoice={invoice} />
 
               {/* DISCLOSURE, not a row action — so it keeps its word ("History") and wears an icon
               beside it. An icon alone here would be a riddle: nothing else on the card is hidden. */}

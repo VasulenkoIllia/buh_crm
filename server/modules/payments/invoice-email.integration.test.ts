@@ -166,6 +166,7 @@ afterEach(async () => {
 afterAll(async () => {
   await prisma.campaign.deleteMany({ where: { name: { contains: TAG } } });
   const invoices = { client: { firstName: { startsWith: TAG } } };
+  await prisma.invoiceLetter.deleteMany({ where: { invoice: invoices } });
   await prisma.invoiceLine.deleteMany({ where: { invoice: invoices } });
   await prisma.invoice.deleteMany({ where: invoices });
   await prisma.company.deleteMany({ where: { client: { firstName: { startsWith: TAG } } } });
@@ -365,6 +366,97 @@ describe("Send by email", () => {
     expect(testOutbox).toHaveLength(2);
     expect(second.sentAt).toEqual(first.sentAt);
     expect(second.sentById).toBe(admin.id);
+  });
+
+  /** 2026-12-04: the letter's row is what a bounce is matched to and the card reads */
+  it("writes a row per letter, with the key a bounce would quote", async () => {
+    const invoice = await makeInvoice();
+    await emailOf(invoice.id, colleague);
+    await emailOf(invoice.id);
+
+    const rows = await prisma.invoiceLetter.findMany({
+      where: { invoiceId: invoice.id },
+      orderBy: { sentAt: "asc" },
+    });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      email: `olena-${TAG}@example.com`,
+      senderAccountId: mailboxId,
+      sentById: colleague.id,
+      status: "sent",
+      reason: null,
+      bouncedAt: null,
+    });
+    // the test transport's stand-in key, threaded through from the send to the row
+    expect(rows.map((r) => r.messageId)).toEqual([
+      "<outbox-1@test.local>",
+      "<outbox-2@test.local>",
+    ]);
+
+    const card = (await as(colleague).get(`/api/invoices/${invoice.id}`)).json();
+    expect(card.letters).toHaveLength(2);
+    expect(card.letters[0]).toMatchObject({
+      to: `olena-${TAG}@example.com`,
+      mailbox: `Billing ${TAG}`,
+      sentByName: `admin ${TAG}`,
+      delivery: "sent",
+      reason: null,
+    });
+    expect(card.letters[1].sentByName).toBe(`user ${TAG}`);
+  });
+
+  /**
+   * Delivered is said of silence only when somebody was listening (shared/delivery.ts): the settle
+   * window has passed AND the mailbox was read after it closed.
+   */
+  it("calls a letter Delivered only after the settle window and a read of the mailbox", async () => {
+    const invoice = await makeInvoice();
+    await emailOf(invoice.id);
+    const deliveryNow = async () =>
+      (await as(admin).get(`/api/invoices/${invoice.id}`)).json().letters[0].delivery;
+    const read = (bounceCheckedAt: Date | null) =>
+      prisma.mailSenderAccount.update({ where: { id: mailboxId }, data: { bounceCheckedAt } });
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+
+    try {
+      // just sent, the mailbox read a moment later: too early to tell
+      await read(new Date());
+      expect(await deliveryNow()).toBe("sent");
+
+      await prisma.invoiceLetter.updateMany({
+        where: { invoiceId: invoice.id },
+        data: { sentAt: minutesAgo(120) },
+      });
+      // two hours on, but the mailbox is not read: silence proves nothing
+      await read(null);
+      expect(await deliveryNow()).toBe("sent");
+      // read, but before the window closed
+      await read(minutesAgo(90));
+      expect(await deliveryNow()).toBe("sent");
+      // read after the window closed, nothing came back
+      await read(minutesAgo(30));
+      expect(await deliveryNow()).toBe("delivered");
+
+      // a report came back (the bounce reader's mark, bounce-reader.integration.test.ts): Not
+      // delivered, read or not, with the reader's sentence
+      await prisma.invoiceLetter.updateMany({
+        where: { invoiceId: invoice.id },
+        data: {
+          status: "bounced",
+          bouncedAt: new Date(),
+          bounceKind: "address",
+          bounceCode: "5.1.1",
+          reason: "This address does not exist — no such user",
+        },
+      });
+      const card = (await as(admin).get(`/api/invoices/${invoice.id}`)).json();
+      expect(card.letters[0]).toMatchObject({
+        delivery: "not_delivered",
+        reason: "This address does not exist — no such user",
+      });
+    } finally {
+      await read(null);
+    }
   });
 
   it("sends once when pressed twice at the same moment", async () => {

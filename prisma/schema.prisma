@@ -272,6 +272,7 @@ model User {
   paymentAuditLogs         PaymentAuditLog[]
   invoicesCreated          Invoice[]                @relation("InvoiceCreatedBy")
   invoicesSent             Invoice[]                @relation("InvoiceSentBy")
+  invoiceLettersSent       InvoiceLetter[]          @relation("InvoiceLetterSentBy")
   invoicesCancelled        Invoice[]                @relation("InvoiceCancelledBy")
   invoicesArchived         Invoice[]                @relation("InvoiceTidiedBy")
   uploadedFiles            File[]                   @relation("FileUploadedBy")
@@ -655,9 +656,10 @@ model MailSenderAccount {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  mailouts  Mailout[]
-  campaigns Campaign[]
-  templates EmailTemplate[]
+  mailouts       Mailout[]
+  campaigns      Campaign[]
+  templates      EmailTemplate[]
+  invoiceLetters InvoiceLetter[]
 
   @@index([active])
 }
@@ -1308,6 +1310,7 @@ model Invoice {
   auditLogs    PaymentAuditLog[]
   checkouts    StripeCheckout[]
   stripeEvents StripeEvent[]
+  letters      InvoiceLetter[]
 
   @@unique([subscriptionId, periodKey])
   @@index([clientId])
@@ -1317,6 +1320,47 @@ model Invoice {
   // the working list is "this firm's live invoices, newest first" — one index answers it
   @@index([cancelledAt, tidiedAt, issuedAt])
   @@index([paymentDetailsId])
+}
+
+/// One letter an invoice was emailed with (Send by email, payments.md §12), and what came of it.
+///
+/// Written with the sent mark, in one transaction, once the mail server took the letter. The bounce
+/// reader (mailouts.md §7.8) turns it `bounced` when a report comes back, matched by `messageId`, so
+/// the card can say Sent, Delivered or Not delivered by the same rule as a mailout
+/// (`deliveryState()` in shared/delivery.ts). An invoice sent twice has two rows.
+///
+/// The client is not copied here: it is the invoice's, and an invoice keeps its client.
+model InvoiceLetter {
+  id              String        @id @default(uuid()) @db.Uuid
+  invoiceId       String        @db.Uuid
+  /// the address it went to, a snapshot: a later edit on the card cannot rewrite what happened
+  email           String
+  /// the mailbox it went from; its `bounceCheckedAt` is what lets the letter be called Delivered
+  senderAccountId String        @db.Uuid
+  /// what nodemailer reported; a report quotes it back in `References:`
+  messageId       String?
+  /// `sent` when written, `bounced` once a report came back. Nothing else: a letter the server
+  /// refused at the moment of sending is said to the person at once and leaves no row.
+  status          MailoutStatus @default(sent)
+  /// the reader's sentence for the report; null while none came back
+  reason          String?
+  sentAt          DateTime      @default(now())
+  sentById        String        @db.Uuid
+  bouncedAt       DateTime?
+  bounceCode      String?
+  bounceKind      BounceKind?
+
+  // RESTRICT on all four, as the billing provenance FKs: a letter is history of the invoice, and
+  // nothing it names may vanish from under it. A mailbox that sent invoices is refused deletion in
+  // words by the sender screen (deactivate instead), as one that sent a mailout is.
+  invoice       Invoice           @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  senderAccount MailSenderAccount @relation(fields: [senderAccountId], references: [id], onDelete: Restrict)
+  sentBy        User              @relation("InvoiceLetterSentBy", fields: [sentById], references: [id], onDelete: Restrict)
+
+  @@index([invoiceId, sentAt])
+  @@index([messageId])
+  @@index([senderAccountId])
+  @@index([sentById])
 }
 
 /// One position on an invoice — what the total is made of.

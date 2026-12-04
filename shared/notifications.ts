@@ -70,6 +70,7 @@ export type NotificationTriggerKey =
   | "invoice_overdue"
   | "invoice_paid_online"
   | "invoice_online_attention"
+  | "invoice_not_delivered"
   | "ops_mailbox_broken"
   | "ops_sweep_failed"
   | "ops_mailout_errors"
@@ -431,6 +432,29 @@ export const NOTIFICATION_TRIGGERS: Record<NotificationTriggerKey, NotificationT
     dedupScope: "occurrence",
     mandatory: false,
   },
+  /**
+   * Raised by the bounce reader when a report comes back for a letter an invoice was emailed with
+   * (payments.md §12). To whoever pressed Send, as `ops_mailout_errors` goes to whoever sent a
+   * mailout (owner, 2026-12-04): they are not the actor, nobody performs a bounce. Once per letter.
+   */
+  invoice_not_delivered: {
+    gateOption: "billing",
+    group: "billing",
+    title: "Invoice {number} did not reach {client}",
+    when:
+      "A letter with an invoice comes back undelivered: the address does not exist, or a mail " +
+      "server refused it.",
+    why:
+      "The client is waiting on a bill that never came, and whoever sent it has moved on. The " +
+      "invoice says why under Sent by email.",
+    source: "event",
+    defaultRecipients: ["author", "custom"],
+    defaultInApp: true,
+    defaultEmail: true,
+    defaultSound: false,
+    dedupScope: "record",
+    mandatory: false,
+  },
   ops_mailbox_broken: {
     gateOption: "mailboxes",
     group: "ops",
@@ -548,7 +572,12 @@ export const MODULE_NOTIFICATIONS: Record<string, readonly NotificationTriggerKe
       "meeting_uninvited",
       "meeting_soon",
     ],
-    payments: ["invoice_overdue", "invoice_paid_online", "invoice_online_attention"],
+    payments: [
+      "invoice_overdue",
+      "invoice_paid_online",
+      "invoice_online_attention",
+      "invoice_not_delivered",
+    ],
     mailouts: ["ops_mailbox_broken", "ops_mailout_errors"],
     notifications: ["ops_sweep_failed"],
 

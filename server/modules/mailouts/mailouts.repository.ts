@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { BounceKind, Prisma } from "../../generated/prisma/client.js";
+import type { BounceKind, MailoutStatus, Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../core/db.js";
 
 // ── templates ────────────────────────────────────────────────────────────────
@@ -505,6 +505,7 @@ export function countSenderAccountUsage(id: string) {
   return prisma.$transaction([
     prisma.mailout.count({ where: { senderAccountId: id } }),
     prisma.emailTemplate.count({ where: { senderAccountId: id } }),
+    prisma.invoiceLetter.count({ where: { senderAccountId: id } }),
   ]);
 }
 
@@ -526,43 +527,104 @@ export function listBounceMailboxes() {
   });
 }
 
+/**
+ * A letter a report can be about: one a mailout sent (`MailoutRecipient`), or one an invoice was
+ * emailed with (`InvoiceLetter`, payments.md §12). Both carry the key, the address and the time.
+ */
+export interface LetterRef {
+  kind: "mailout" | "invoice";
+  id: string;
+}
+
+const HANDED_OVER: MailoutStatus[] = ["sent", "bounced"];
+
 /** The exact match: the `Message-ID` the letter went out with, quoted back by the report. */
-export function findRecipientByMessageId(messageId: string) {
-  return prisma.mailoutRecipient.findFirst({
-    where: { messageId, status: { in: ["sent", "bounced"] } },
-    orderBy: { sentAt: "desc" },
-  });
+export async function findLetterByMessageId(messageId: string): Promise<LetterRef | null> {
+  const where = { messageId, status: { in: HANDED_OVER } };
+  const [recipient, invoiceLetter] = await Promise.all([
+    prisma.mailoutRecipient.findFirst({
+      where,
+      orderBy: { sentAt: "desc" },
+      select: { id: true },
+    }),
+    prisma.invoiceLetter.findFirst({
+      where,
+      orderBy: { sentAt: "desc" },
+      select: { id: true },
+    }),
+  ]);
+  if (recipient) return { kind: "mailout", id: recipient.id };
+  return invoiceLetter ? { kind: "invoice", id: invoiceLetter.id } : null;
 }
 
 /**
- * The fallback: the most recent letter to this address before the report arrived.
+ * The fallback: the most recent letter to this address before the report arrived, a mailout's or
+ * an invoice's, whichever went last.
  *
  * Needed because a bounce cannot be matched by key unless the letter carried one, and the reports
  * already sitting in the firm's mailbox predate that. Bounded by time in the one direction that is
  * certain — a report never precedes its cause — and taken most-recent-first, which is the letter a
  * report almost always concerns.
+ *
+ * A report that quotes a key found nowhere is never pinned on a letter carrying ANOTHER key: that
+ * letter is provably not the one it is about. It used to mark the last mailout to the inbox when an
+ * invoice letter, which kept no row, bounced (2026-12-04). Such a report may still be about a letter
+ * sent before letters carried keys; one that quotes no key may be about any.
  */
-export async function findRecipientByAddressBefore(email: string, before: Date) {
+export async function findLetterByAddressBefore(
+  email: string,
+  before: Date,
+  quotedId: string | null,
+): Promise<LetterRef | null> {
   // `lower()`, not Prisma's insensitive `equals`: that is an ILIKE, and the `_` many addresses
   // hold is a wildcard there, which pinned a report on a letter to somebody else
-  const [row] = await prisma.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "MailoutRecipient"
-    WHERE lower(email) = lower(${email})
-      AND status IN ('sent', 'bounced')
-      AND "sentAt" <= ${before}
+  const [row] = await prisma.$queryRaw<LetterRef[]>`
+    SELECT kind, id FROM (
+      SELECT 'mailout' AS kind, id, "sentAt" FROM "MailoutRecipient"
+      WHERE lower(email) = lower(${email})
+        AND status IN ('sent', 'bounced')
+        AND "sentAt" <= ${before}
+        AND (${quotedId}::text IS NULL OR "messageId" IS NULL)
+      UNION ALL
+      SELECT 'invoice' AS kind, id, "sentAt" FROM "InvoiceLetter"
+      WHERE lower(email) = lower(${email})
+        AND status IN ('sent', 'bounced')
+        AND "sentAt" <= ${before}
+        AND (${quotedId}::text IS NULL OR "messageId" IS NULL)
+    ) letters
     ORDER BY "sentAt" DESC, id DESC
     LIMIT 1
   `;
-  return row ? prisma.mailoutRecipient.findUnique({ where: { id: row.id } }) : null;
+  return row ?? null;
 }
 
-export function markBounced(
-  id: string,
-  data: { reason: string; bounceCode: string; bounceKind: BounceKind },
-) {
+type BounceFacts = { reason: string; bounceCode: string; bounceKind: BounceKind };
+
+export function markBounced(id: string, data: BounceFacts) {
   return prisma.mailoutRecipient.update({
     where: { id },
     data: { status: "bounced", bouncedAt: new Date(), ...data },
+  });
+}
+
+/** The same for a letter an invoice went with, and what its notification names. */
+export function markInvoiceLetterBounced(id: string, data: BounceFacts) {
+  return prisma.invoiceLetter.update({
+    where: { id },
+    data: { status: "bounced", bouncedAt: new Date(), ...data },
+    select: {
+      id: true,
+      email: true,
+      sentById: true,
+      invoice: {
+        select: {
+          id: true,
+          number: true,
+          clientId: true,
+          client: { select: { firstName: true, lastName: true } },
+        },
+      },
+    },
   });
 }
 

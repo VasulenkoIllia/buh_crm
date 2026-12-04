@@ -2,7 +2,7 @@
  * **Send by email** (payments.md §12, owner 2026-11-22): the invoice's PDF to the address the paper
  * prints, from the mailbox marked for invoices, with the template marked for them. Mailouts writes
  * and sends the letter; this side decides which invoice may go, attaches its paper and stamps the
- * sent mark.
+ * sent mark with the letter's row, which the card reads its delivery from.
  *
  * Only by a button: nothing emails an invoice on its own (owner). Pressed again, it sends the paper
  * as it is now, and the first sent mark stays.
@@ -17,8 +17,8 @@ import {
   sendInvoiceLetter,
   type InvoiceLetterRequest,
 } from "../mailouts/index.js";
+import { saveEmailed } from "./invoice-letters.repository.js";
 import { invoicePaper, paperPdf } from "./payments.pdf.js";
-import * as repo from "./payments.repository.js";
 import { getInvoice } from "./payments.service.js";
 
 type Paper = Awaited<ReturnType<typeof invoicePaper>>;
@@ -76,13 +76,18 @@ export async function emailInvoice(id: string, user: User): Promise<Invoice> {
       content: (await paperPdf(paper)).buffer,
     }));
 
-    // The letter has gone, so a mark that fails to save must not read as a letter that failed: the
-    // person would press Send again and the client get two.
-    const isMarked = await repo.stampSentIfUnsent(id, user.id).then(
+    // The letter has gone, so a record that fails to save must not read as a letter that failed:
+    // the person would press Send again and the client get two. The letter's row goes with the
+    // mark, so a failure loses both, and the log line keeps the key a bounce would quote.
+    const isMarked = await saveEmailed(id, user.id, {
+      email: sent.to,
+      senderAccountId: sent.senderAccountId,
+      messageId: sent.messageId,
+    }).then(
       () => true,
       (err: unknown) => {
         console.error(
-          `[payments] invoice=${id} was emailed, its sent mark was not saved:`,
+          `[payments] invoice=${id} was emailed (id=${sent.messageId ?? "-"}), its sent mark and letter row were not saved:`,
           err,
         );
         return false;
@@ -98,7 +103,7 @@ export async function emailInvoice(id: string, user: User): Promise<Invoice> {
       throw new AppError(
         500,
         "sent_mark_failed",
-        `The invoice went to ${sent.to}, but its sent mark was not saved. Use Mark as sent`,
+        `The invoice went to ${sent.to}, but it was not recorded, so whether it arrives will not show here. Use Mark as sent`,
       );
     }
     return getInvoice(id);

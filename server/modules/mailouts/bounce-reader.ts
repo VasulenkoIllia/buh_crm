@@ -1,4 +1,6 @@
 import { fetchSince } from "../../core/imap.js";
+import { clientLabel } from "../../core/names.js";
+import { notify } from "../../core/notify.js";
 import { explainSendError } from "../../core/send-error.js";
 import { bounceHeadline } from "@shared/delivery.js";
 import { parseBounce, type Bounce } from "./bounce.js";
@@ -33,20 +35,52 @@ export interface SweepResult {
 }
 
 /**
- * Find the row this report is about.
+ * Find the letter this report is about: a mailout's, or one an invoice was emailed with.
  *
  * The `Message-ID` is exact and is tried first. Falling back to the address is what makes the six
  * bounces already sitting in the firm's mailbox usable at all — they were sent before letters
  * carried a key — and it stays useful for any server that strips `References:`. It is narrowed to
- * letters sent BEFORE the report, most recent first, because a bounce cannot precede its cause.
+ * letters sent BEFORE the report, most recent first, because a bounce cannot precede its cause, and
+ * never to a letter whose own key differs from the one the report quotes.
  */
-async function findRow(bounce: Bounce, arrivedAt: Date) {
+async function findLetter(bounce: Bounce, arrivedAt: Date) {
   if (bounce.messageId) {
-    const exact = await repo.findRecipientByMessageId(bounce.messageId);
-    if (exact) return { row: exact, by: "message-id" as MatchBy };
+    const exact = await repo.findLetterByMessageId(bounce.messageId);
+    if (exact) return { letter: exact, by: "message-id" as MatchBy };
   }
-  const near = await repo.findRecipientByAddressBefore(bounce.email, arrivedAt);
-  return near ? { row: near, by: "address" as MatchBy } : null;
+  const near = await repo.findLetterByAddressBefore(bounce.email, arrivedAt, bounce.messageId);
+  return near ? { letter: near, by: "address" as MatchBy } : null;
+}
+
+/**
+ * Mark the letter not delivered, and say whose client the address belongs to.
+ *
+ * An invoice letter also tells whoever sent it (owner, 2026-12-04): they pressed Send and moved
+ * on, and the client is waiting on a bill that never came. Whatever the kind, as the card says Not
+ * delivered whatever the kind: a relay that gives up after days of retries reports the last 4xx it
+ * heard, which reads `transient` while the letter is dead (review, 2026-12-04). Deduped by the
+ * letter, so a report read twice, or a refusal after a delay, tells them once.
+ */
+async function markLetter(letter: repo.LetterRef, bounce: Bounce): Promise<string> {
+  const facts = { reason: sentence(bounce), bounceCode: bounce.code, bounceKind: bounce.kind };
+  if (letter.kind === "mailout") return (await repo.markBounced(letter.id, facts)).clientId;
+
+  const marked = await repo.markInvoiceLetterBounced(letter.id, facts);
+  const told = await notify("invoice_not_delivered", {
+    dedup: marked.id,
+    authorId: marked.sentById,
+    vars: { number: marked.invoice.number, client: clientLabel(marked.invoice.client) },
+    sub: `${marked.email}: ${facts.reason}`,
+    link: { type: "invoice", id: marked.invoice.id },
+  });
+  // Not thrown: the bookmark has to move on, or every later report in this mailbox waits. The card
+  // still says Not delivered; this line is how the missing notice is found.
+  if (told.failed) {
+    console.error(
+      `[mailouts] invoice ${marked.invoice.number} not delivered, letter=${marked.id}: its notification failed`,
+    );
+  }
+  return marked.invoice.clientId;
 }
 
 /**
@@ -97,16 +131,17 @@ async function sweepMailbox(
       out.read += 1;
       const bounce = parseBounce(message.source);
       if (bounce) {
-        const hit = await findRow(bounce, new Date());
+        const hit = await findLetter(bounce, new Date());
         if (!hit) {
           out.unmatched += 1;
+          // the one trace of a report about a letter no row holds: its key is what to look up.
+          // No address: the server log is not where a client's address belongs.
+          console.warn(
+            `[mailouts] report not matched, mailbox=${account.name} key=${bounce.messageId ?? "-"} kind=${bounce.kind}`,
+          );
         } else {
           out.matched += 1;
-          await repo.markBounced(hit.row.id, {
-            reason: sentence(bounce),
-            bounceCode: bounce.code,
-            bounceKind: bounce.kind,
-          });
+          const clientId = await markLetter(hit.letter, bounce);
           // ONLY a dead recipient retires an address. A refused greeting names a live client in
           // `Final-Recipient` while the fault is our own server, and a full mailbox exists — acting
           // on either would turn one misconfiguration into a blocklist of real clients.
@@ -119,9 +154,9 @@ async function sweepMailbox(
              * own `JobEvent` is not (activity-log.md §3.3).
              */
             record("client.email_retired", {
-              subjectId: hit.row.clientId,
+              subjectId: clientId,
               subjectLabel: bounce.email,
-              clientId: hit.row.clientId,
+              clientId,
               changes: { email: bounce.email, reason: sentence(bounce) },
             });
             out.retired += 1;

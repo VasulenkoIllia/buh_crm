@@ -15,6 +15,7 @@ import { SearchInput } from "@/shared/ui/search-input";
 import { FilterChips } from "@/shared/ui/tabs";
 import { ClearButton } from "@/shared/ui/clear-button";
 import { InvoiceModal } from "./invoice-modals";
+import { NotDeliveredMark } from "./invoice-letters";
 import { InvoiceEmailModal, InvoiceRowActions } from "./invoice-pdf-actions";
 import { NewInvoiceModal } from "./new-invoice-modal";
 import { PageCheckbox, SelectionBar, type BulkKind } from "./selection-bar";
@@ -597,6 +598,7 @@ function InvoiceRow({
             {sent ? "✉ Sent" : "✉ Not sent"}
           </button>
         )}
+        <NotDeliveredMark invoice={invoice} onOpen={onOpen} />
       </div>
       {/* a click on an icon is that action, not the row's Open */}
       <div onClick={(e) => e.stopPropagation()}>

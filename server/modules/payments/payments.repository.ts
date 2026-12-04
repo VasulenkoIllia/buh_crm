@@ -2,6 +2,7 @@ import type { InvoiceLineUnit, Prisma } from "../../generated/prisma/client.js";
 import { config } from "../../core/config.js";
 import { inForceTodayWhere } from "../../core/coverage.js";
 import { prisma } from "../../core/db.js";
+import { lettersInclude } from "./invoice-letters.repository.js";
 
 const invoiceInclude = {
   client: {
@@ -20,6 +21,7 @@ const invoiceInclude = {
   lines: { orderBy: { order: "asc" } },
   // the name only: the text the invoice keeps is its own `paymentInfo`
   paymentDetails: { select: { name: true } },
+  letters: lettersInclude,
 } satisfies Prisma.InvoiceInclude;
 
 export type InvoiceRecord = Prisma.InvoiceGetPayload<{ include: typeof invoiceInclude }>;
@@ -93,17 +95,6 @@ export function setInvoiceDelivery(id: string, sent: boolean, userId: string) {
     where: { id },
     data: sent ? { sentAt: new Date(), sentById: userId } : { sentAt: null, sentById: null },
     include: invoiceInclude,
-  });
-}
-
-/**
- * Send by email's mark: written only when the invoice has none, so the first hand-over, by hand or
- * by letter, stays the one on record. One conditional statement, so two sends cannot both write it.
- */
-export function stampSentIfUnsent(id: string, userId: string) {
-  return prisma.invoice.updateMany({
-    where: { id, sentAt: null },
-    data: { sentAt: new Date(), sentById: userId },
   });
 }
 

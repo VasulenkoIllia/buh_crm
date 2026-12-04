@@ -843,11 +843,14 @@ export async function deleteSenderAccount(id: string): Promise<MailSenderState> 
 
   // History points at accounts. A letter whose mailbox has vanished can no longer answer "where
   // did this come from" — so anything referenced is deactivated, never removed.
-  const [mailouts, templates] = await repo.countSenderAccountUsage(id);
-  if (mailouts || templates) {
+  const [mailouts, templates, invoiceLetters] = await repo.countSenderAccountUsage(id);
+  if (mailouts || templates || invoiceLetters) {
     const parts = [
       mailouts ? `${mailouts} mailout${mailouts === 1 ? "" : "s"}` : null,
       templates ? `${templates} template${templates === 1 ? "" : "s"}` : null,
+      invoiceLetters
+        ? `${invoiceLetters} invoice letter${invoiceLetters === 1 ? "" : "s"}`
+        : null,
     ].filter(Boolean);
     throw new ConflictError(
       `“${account.name}” is used by ${parts.join(" and ")} — deactivate it instead of deleting`,

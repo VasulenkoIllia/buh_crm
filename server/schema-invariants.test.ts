@@ -376,6 +376,10 @@ describe("raw-SQL schema invariants (invisible to prisma migrate diff)", () => {
       "StripeCheckout.invoiceId",
       // the webhook's record of money taken online, refunded or disputed (payments.md §11)
       "StripeEvent.invoiceId",
+      // a letter an invoice was emailed with, and whether it arrived (payments.md §12)
+      "InvoiceLetter.invoiceId",
+      "InvoiceLetter.senderAccountId",
+      "InvoiceLetter.sentById",
       // nullable since the webhook records payments with nobody behind them (payments.md §11), and
       // an optional relation defaults to SET NULL: a colleague deleted for good would turn their
       // payments into Stripe's. The schema names Restrict; this holds it there.
