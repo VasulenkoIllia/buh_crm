@@ -1,0 +1,45 @@
+# The CRM's previous address, kept working after the CRM moved to a new APP_DOMAIN.
+#
+# Switched on from `.env`, never by editing this file, and off the same way:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.old-domain.yml
+#   OLD_APP_DOMAIN=old.example.com
+#
+# then `./scripts/deploy.sh`. Every `docker compose` command run in the project directory, the
+# deploy script's included, reads both files while that line is there, and fails while this file is
+# missing. So the order matters both ways: this file reaches the server with a deploy BEFORE `.env`
+# names it, and `.env` stops naming it BEFORE the code goes back to a commit without it.
+#
+# A visitor of the old address is sent to the same path and query on APP_DOMAIN, with a temporary
+# redirect (302, or 307 for anything but a GET), so a move can be undone without browsers holding on
+# to a permanent one. Two kinds of request are served on the old address instead, by the same app,
+# because they come from machines that a redirect can lose:
+#
+# - the unsubscribe link in commercial letters already sent. A mail provider's one-click unsubscribe
+#   is a POST (RFC 8058), and CAN-SPAM wants it honoured for 30 days after the letter;
+# - Stripe's webhook, for the minutes between the move and the endpoint's new URL: Stripe does not
+#   follow a redirect, it records a failure and retries.
+#
+# The old address keeps its certificate from the same `cf` resolver, as before the move.
+# Its redirect never matches APP_DOMAIN itself: a move undone in `.env` without these two lines
+# taken out would otherwise send the live address to itself.
+# Priorities are explicit, so the two machine paths win over the redirect whatever the domains'
+# lengths (Traefik's default priority is the rule's length).
+# server/old-domain.test.ts holds the two paths to routes that exist and are public.
+services:
+  app:
+    labels:
+      - "traefik.http.routers.buh-crm-old.rule=Host(`${OLD_APP_DOMAIN:?OLD_APP_DOMAIN is not set in .env}`) && !Host(`${APP_DOMAIN}`)"
+      - "traefik.http.routers.buh-crm-old.priority=1000"
+      - "traefik.http.routers.buh-crm-old.entrypoints=websecure"
+      - "traefik.http.routers.buh-crm-old.tls.certresolver=cf"
+      - "traefik.http.routers.buh-crm-old.service=buh-crm"
+      - "traefik.http.routers.buh-crm-old.middlewares=buh-crm-old-to-new"
+      - "traefik.http.middlewares.buh-crm-old-to-new.redirectregex.regex=^https?://[^/]+/(.*)$$"
+      - "traefik.http.middlewares.buh-crm-old-to-new.redirectregex.replacement=https://${APP_DOMAIN}/$${1}"
+      - "traefik.http.middlewares.buh-crm-old-to-new.redirectregex.permanent=false"
+      - "traefik.http.routers.buh-crm-old-machines.rule=Host(`${OLD_APP_DOMAIN}`) && (PathPrefix(`/api/mailouts/unsubscribe/`) || Path(`/api/stripe/webhook`))"
+      - "traefik.http.routers.buh-crm-old-machines.priority=2000"
+      - "traefik.http.routers.buh-crm-old-machines.entrypoints=websecure"
+      - "traefik.http.routers.buh-crm-old-machines.tls.certresolver=cf"
+      - "traefik.http.routers.buh-crm-old-machines.service=buh-crm"

@@ -165,6 +165,10 @@ bring the app back on the commit the dump was taken from — the container runs 
 every start, so the new image would re-apply the one just undone. Later, once the fix is on `main`:
 `git checkout main && ./scripts/deploy.sh`.
 
+When `.env` has a `COMPOSE_FILE` line, every `docker compose` command reads the files it names, so
+before going back to a commit older than one of them, take that line (and `OLD_APP_DOMAIN`) out of
+`.env`, or nothing starts.
+
 ## 6. The server is gone
 
 If the old server still runs — a move rather than a loss — switch its schedule off there first:
@@ -175,7 +179,9 @@ and whichever wrote last each night would be the copy a restore brings back.
 1. A new server with Docker, the compose plugin and git. The app sits behind a Traefik stack that
    lives outside this repository — the external `proxy` network and the `cf` certificate resolver.
    If it is not there yet, `docker network create proxy` lets the app start and answer on the server
-   itself.
+   itself. `cf` proves a domain through Cloudflare's DNS with one token, and the CRM's `APP_DOMAIN`
+   is in a zone that token cannot edit: that zone carries a CNAME from `_acme-challenge.<APP_DOMAIN>`
+   into one it can, so a new Traefik with the same token gets the certificate with nothing re-entered.
 2. Clone this repository into the project directory, put the `.env` from the password manager in it,
    and `mkdir -p data/postgres`. The files need no directory: they live in the bucket, and
    `./data/uploads` was retired on 2026-10-03. That `.env` carries `SECRETS_KEY` — without it no
@@ -194,7 +200,9 @@ and whichever wrote last each night would be the copy a restore brings back.
    2026-10-03 there is no `./data/uploads` to restore into.
 6. `./scripts/backup/restore.sh --swap buh_crm_restore` — the empty database is kept as
    `buh_crm_replaced_<time>`; drop it.
-7. `./scripts/deploy.sh`, and point the DNS at the new server. Then run
+7. `./scripts/deploy.sh`, and point the DNS at the new server: `APP_DOMAIN`'s record, and while
+   `.env` names an `OLD_APP_DOMAIN`, that one's too, or the links in letters sent before the move
+   stop working (`docker-compose.old-domain.yml`). Then run
    `docker compose exec -T app npx tsx scripts/check-files.ts --bytes`. It opens every client file
    with this server's `SECRETS_KEY` and says where each belongs, by id alone. When online payments
    are on (`STRIPE_` lines in `.env`), open Stripe's Dashboard → Developers → Webhooks and check
