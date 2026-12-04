@@ -230,7 +230,7 @@ enum BounceKind {
   system
   /// the message itself was unacceptable, usually its size
   letter
-  /// 4.x.x, still being retried — recorded, but nothing acts on it
+  /// 4.x.x in a final report: the relay gave up retrying; the letter is marked, no address retired
   transient
 }
 

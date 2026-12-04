@@ -1,0 +1,74 @@
+Return-Path: <>
+Delivered-To: sender@firm.example
+Received: from relay-host
+	by relay-host with LMTP
+	id 4RmNB8c9iWo1HSkAtTQYrA
+	(envelope-from <>)
+	for <sender@firm.example>; Mon, 24 Aug 2026 13:05:11 +0000
+Return-path: <>
+Envelope-to: sender@firm.example
+Delivery-date: Mon, 24 Aug 2026 13:05:11 +0000
+Received: from Debian-exim by relay-host with local (Exim 4.96)
+	id 1wyHkT-00DLqa-2C
+	for sender@firm.example;
+	Mon, 24 Aug 2026 13:05:11 +0000
+X-Failed-Recipients: slowpoke@greylist.example
+Auto-Submitted: auto-replied
+From: Mail Delivery System <Mailer-Daemon@relay-host>
+To: sender@firm.example
+References: <2d6c9a40-58e1-4b7f-a3d2-0f9e17c4b865@firm.example>
+Content-Type: multipart/report; report-type=delivery-status; boundary=1787576711-eximdsn-1550923081
+MIME-Version: 1.0
+Subject: Mail delivery failed: returning message to sender
+Message-Id: <E1wyHkT-00DLqa-2C@relay-host>
+Date: Mon, 24 Aug 2026 13:05:11 +0000
+
+--1787576711-eximdsn-1550923081
+Content-type: text/plain; charset=us-ascii
+
+This message was created automatically by mail delivery software.
+
+A message that you sent could not be delivered to one or more of its
+recipients. This is a permanent error. The following address(es) failed:
+
+  slowpoke@greylist.example
+    host mx.greylist.example [192.0.2.25]
+    SMTP error from remote mail server after RCPT TO:<slowpoke@greylist.example>:
+    451 4.7.1 Greylisted, please try again later
+    retry timeout exceeded
+
+--1787576711-eximdsn-1550923081
+Content-type: message/delivery-status
+
+Reporting-MTA: dns; relay-host
+
+Action: failed
+Final-Recipient: rfc822;slowpoke@greylist.example
+Status: 5.0.0
+Remote-MTA: dns; mx.greylist.example
+Diagnostic-Code: smtp; 451 4.7.1 Greylisted, please try again later
+
+--1787576711-eximdsn-1550923081
+Content-type: message/rfc822
+
+Return-path: <sender@firm.example>
+Received: from crm.example ([203.0.113.10] helo=[127.0.0.1])
+	by relay-host with esmtpsa  (TLS1.3) tls TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+	(Exim 4.96)
+	(envelope-from <sender@firm.example>)
+	id 1wx2NF-00BIwJ-7Q
+	for slowpoke@greylist.example;
+	Thu, 20 Aug 2026 13:00:00 +0000
+From: "ILLION Tax & Accounting" <sender@firm.example>
+To: slowpoke@greylist.example
+Reply-To: sender@firm.example
+Subject: Invoice INV-2026-0001
+Message-ID: <2d6c9a40-58e1-4b7f-a3d2-0f9e17c4b865@firm.example>
+Date: Thu, 20 Aug 2026 13:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="--_NmP-6a1f02c4be7d93e1-Part_1"
+
+[the returned letter's body is not part of the fixture]
+
+--1787576711-eximdsn-1550923081--

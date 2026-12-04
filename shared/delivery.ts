@@ -91,7 +91,10 @@ export function bounceHeadline(kind: "address" | "system" | "letter" | "transien
       return "A mail server problem — the address itself may be fine";
     case "letter":
       return "The letter was too large for their mailbox";
+    // since 2026-12-04 a delay warning that says so (`Action: delayed`) leaves the letter alone, so
+    // a 4xx that marks one is, as far as the report can tell, the relay giving up. Not "their
+    // server refused": a 4.4.x is a timeout or no route, where nobody refused anything (review)
     case "transient":
-      return "Temporarily refused — still being retried";
+      return "Could not be delivered after repeated tries. The address itself may be fine";
   }
 }

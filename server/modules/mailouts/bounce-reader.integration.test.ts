@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ensureBaseData } from "../../core/bootstrap.js";
 import { prisma } from "../../core/db.js";
 import { findLetterByAddressBefore } from "./mailouts.repository.js";
@@ -223,6 +223,44 @@ describe("reading delivery reports back", () => {
     expect(await prisma.deadEmailAddress.count()).toBe(0);
   });
 
+  /**
+   * A delay warning carries the same 4xx as a failure, and used to mark the letter Not delivered
+   * for ever, though most such letters arrive on a later try. Synthetic report (fixtures' README).
+   */
+  it("leaves a letter alone on a delay warning, and moves past it", async () => {
+    await freshMailbox();
+    const row = await letterTo(
+      "slowpoke@greylist.example",
+      "<2d6c9a40-58e1-4b7f-a3d2-0f9e17c4b865@firm.example>",
+    );
+
+    const said = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const [result] = await sweepBounces(mailboxOf(["synthetic-delayed-451-4.7.1"]));
+      expect(result).toMatchObject({
+        read: 1,
+        matched: 0,
+        unmatched: 0,
+        delayed: 1,
+        retired: 0,
+      });
+      // the warning's one trace names the letter, and never the address
+      const line = said.mock.calls.map((c) => String(c[0])).find((l) => l.includes("delay"));
+      expect(line).toContain(`letter=mailout:${row.id} by=message-id`);
+      expect(line).not.toContain("slowpoke");
+    } finally {
+      said.mockRestore();
+    }
+    const after = await prisma.mailoutRecipient.findUniqueOrThrow({ where: { id: row.id } });
+    expect(after.status).toBe("sent");
+    expect(after.bouncedAt).toBeNull();
+    expect(after.bounceKind).toBeNull();
+    const account = await prisma.mailSenderAccount.findUniqueOrThrow({
+      where: { id: accountId },
+    });
+    expect(account.bounceLastUid).toBe(1);
+  });
+
   /** The bookmark is what stops a mailbox being re-read from the beginning every quarter hour. */
   it("resumes where it left off rather than rescanning", async () => {
     await freshMailbox();
@@ -403,6 +441,40 @@ describe("reports about invoice letters", () => {
     expect(
       (await prisma.mailoutRecipient.findUnique({ where: { id: mailout.id } }))?.status,
     ).toBe("sent");
+  });
+
+  /**
+   * The warning tells nobody and changes nothing; the failure that follows when the relay gives up
+   * is the letter's death, told once, and no address is retired over a 4xx. Synthetic reports.
+   */
+  it("waits out a delay warning, and marks the failure that follows it", async () => {
+    await freshMailbox();
+    const letter = await invoiceLetterTo(
+      "slowpoke@greylist.example",
+      "<2d6c9a40-58e1-4b7f-a3d2-0f9e17c4b865@firm.example>",
+    );
+
+    const [warned] = await sweepBounces(mailboxOf(["synthetic-delayed-451-4.7.1"]));
+    expect(warned).toMatchObject({ matched: 0, delayed: 1 });
+    const meanwhile = await prisma.invoiceLetter.findUniqueOrThrow({
+      where: { id: letter.id },
+    });
+    expect(meanwhile.status).toBe("sent");
+    expect(meanwhile.reason).toBeNull();
+    expect(await noticesToSender()).toHaveLength(0);
+
+    const [failed] = await sweepBounces(
+      mailboxOf(["synthetic-delayed-451-4.7.1", "synthetic-failed-451-4.7.1"]),
+    );
+    // the bookmark kept the warning from being read twice
+    expect(failed).toMatchObject({ read: 1, matched: 1, delayed: 0, retired: 0 });
+    const after = await prisma.invoiceLetter.findUniqueOrThrow({ where: { id: letter.id } });
+    expect(after.status).toBe("bounced");
+    expect(after.bounceKind).toBe("transient");
+    expect(after.reason).toContain("Could not be delivered after repeated tries");
+    expect(after.reason).not.toContain("still being retried");
+    expect(await prisma.deadEmailAddress.count()).toBe(0);
+    expect(await noticesToSender()).toHaveLength(1);
   });
 
   /** A refused greeting is our relay's fault: the letter did not arrive, the address is fine. */

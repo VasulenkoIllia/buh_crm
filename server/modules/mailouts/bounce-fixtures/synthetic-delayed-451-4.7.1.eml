@@ -1,0 +1,81 @@
+Return-Path: <>
+Delivered-To: sender@firm.example
+Received: from relay-host
+	by relay-host with LMTP
+	id 9QkLA2b7hmo0HSkAtTQYrA
+	(envelope-from <>)
+	for <sender@firm.example>; Fri, 21 Aug 2026 13:00:05 +0000
+Return-path: <>
+Envelope-to: sender@firm.example
+Delivery-date: Fri, 21 Aug 2026 13:00:05 +0000
+Received: from Debian-exim by relay-host with local (Exim 4.96)
+	id 1wxOPa-00CKbx-0R
+	for sender@firm.example;
+	Fri, 21 Aug 2026 13:00:05 +0000
+Auto-Submitted: auto-replied
+From: Mail Delivery System <Mailer-Daemon@relay-host>
+To: sender@firm.example
+References: <2d6c9a40-58e1-4b7f-a3d2-0f9e17c4b865@firm.example>
+Content-Type: multipart/report; report-type=delivery-status; boundary=1787317205-eximdsn-904417263
+MIME-Version: 1.0
+Subject: Warning: message 1wx2NF-00BIwJ-7Q delayed 24 hours
+Message-Id: <E1wxOPa-00CKbx-0R@relay-host>
+Date: Fri, 21 Aug 2026 13:00:05 +0000
+
+--1787317205-eximdsn-904417263
+Content-type: text/plain; charset=us-ascii
+
+This message was created automatically by mail delivery software.
+A message that you sent has not yet been delivered to one or more of its
+recipients after more than 24 hours on the queue on relay-host.
+
+The message identifier is:     1wx2NF-00BIwJ-7Q
+The subject of the message is: Invoice INV-2026-0001
+The date of the message is:    Thu, 20 Aug 2026 13:00:00 +0000
+
+The address to which the message has not yet been delivered is:
+
+  slowpoke@greylist.example
+    host mx.greylist.example [192.0.2.25]
+    Delay reason: SMTP error from remote mail server after RCPT TO:<slowpoke@greylist.example>:
+    451 4.7.1 Greylisted, please try again later
+
+No action is required on your part. Delivery attempts will continue for
+some time, and this warning may be repeated at intervals if the message
+remains undelivered. Eventually the mail delivery software will give up,
+and when that happens, the message will be returned to you.
+
+--1787317205-eximdsn-904417263
+Content-type: message/delivery-status
+
+Reporting-MTA: dns; relay-host
+
+Action: delayed
+Final-Recipient: rfc822;slowpoke@greylist.example
+Status: 4.0.0
+Remote-MTA: dns; mx.greylist.example
+Diagnostic-Code: smtp; 451 4.7.1 Greylisted, please try again later
+Will-Retry-Until: Mon, 24 Aug 2026 13:00:00 +0000
+
+--1787317205-eximdsn-904417263
+Content-type: text/rfc822-headers
+
+Return-path: <sender@firm.example>
+Received: from crm.example ([203.0.113.10] helo=[127.0.0.1])
+	by relay-host with esmtpsa  (TLS1.3) tls TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+	(Exim 4.96)
+	(envelope-from <sender@firm.example>)
+	id 1wx2NF-00BIwJ-7Q
+	for slowpoke@greylist.example;
+	Thu, 20 Aug 2026 13:00:00 +0000
+From: "ILLION Tax & Accounting" <sender@firm.example>
+To: slowpoke@greylist.example
+Reply-To: sender@firm.example
+Subject: Invoice INV-2026-0001
+Message-ID: <2d6c9a40-58e1-4b7f-a3d2-0f9e17c4b865@firm.example>
+Date: Thu, 20 Aug 2026 13:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="--_NmP-6a1f02c4be7d93e1-Part_1"
+
+--1787317205-eximdsn-904417263--

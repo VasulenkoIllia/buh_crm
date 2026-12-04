@@ -11,6 +11,10 @@
  *     blacklisting an address that is gone.
  *   - **Wording outranks the number.** "mailbox not found" means the address died whatever code
  *     carried it.
+ *   - **`Action:` says whether the letter is dead, the code does not** (RFC 3464 §2.3.3, read since
+ *     2026-12-04). A delay warning carries the same 4xx as the final failure that may follow it,
+ *     days later, when the relay gives up. Read by the code alone, the warning marked a letter Not
+ *     delivered for ever, and the reader could not tell it from the real failure.
  *
  * Pure: text in, verdict out. No mailbox, no database, no clock.
  */
@@ -23,8 +27,25 @@ export type BounceKind =
   | "system"
   /** the message itself was unacceptable, usually its size */
   | "letter"
-  /** 4.x.x — still being retried by the sending server; nothing to record against anyone */
+  /**
+   * 4.x.x: the far server only ever refused for now. In a final report it means the relay gave up
+   * retrying, so the letter is dead, but the far server never said the address was: never retired
+   */
   | "transient";
+
+/**
+ * What the report says became of the letter, from `Action:` (RFC 3464 §2.3.3).
+ *
+ *   failed   the sending server gave up: the letter is dead
+ *   delayed  still being retried: nothing is known yet, so nothing may be marked (owner, 2026-12-04)
+ *
+ * A notice with no `Action:` (a plain-text one, with no delivery-status part) is read as `failed`,
+ * as every report was before, and so is a value outside the RFC: a report that cannot say what it
+ * is should not be the one that hides a dead letter. The cost is that a plain-text delay warning,
+ * if one ever comes, still marks its letter. A success notice (`delivered`, `relayed`, `expanded`)
+ * is not a bounce, and `parseBounce` passes it by.
+ */
+export type ReportAction = "failed" | "delayed";
 
 export interface Bounce {
   /** the address that failed, lower-cased */
@@ -38,6 +59,7 @@ export interface Bounce {
   reason: string;
   /** which SMTP command drew the refusal: RCPT TO, HELO, end of data… */
   stage: string | null;
+  action: ReportAction;
 }
 
 const HEADER = (raw: string, name: string): string | null => {
@@ -86,7 +108,8 @@ export function classify(diagnostic: string): { kind: BounceKind; code: string }
   const code = enhanced ?? basic ?? "";
   const severity = (enhanced ?? basic ?? "5")[0];
 
-  // Transient first: nothing else may act on a failure the sending server is still retrying.
+  // Transient first: the far server called the refusal temporary, so nothing about the address may
+  // be read into it, even once the relay has given up and the report is final (owner, 2026-12-04).
   if (severity === "4") return { kind: "transient", code };
 
   // A full mailbox EXISTS. Retiring it would lose a client over a week of holiday photographs.
@@ -150,23 +173,89 @@ function tidy(diagnostic: string): string {
   );
 }
 
+const SUCCESS_ACTIONS = new Set(["delivered", "relayed", "expanded"]);
+
+/** One recipient's fields in a delivery-status part (RFC 3464 §2.3). */
+interface RecipientGroup {
+  /** lower-cased; "" when the line holds no readable value, which counts as unknown */
+  action: string;
+  recipient: string | null;
+  diagnostic: string | null;
+}
+
 /**
- * Read one report. Returns null when the message is not one, or names no failed address.
+ * The recipient groups of the report's delivery-status part; empty when it has none.
+ *
+ * Read only inside that part: the human-readable part and the returned letter are free text, and a
+ * line there that happens to start "Action:" must not decide whether a letter is dead. Groups are
+ * separated by blank lines; a group with no `Action:` (the per-message fields) is not one.
+ */
+function groupsOf(raw: string): RecipientGroup[] {
+  const part = /^content-type:[ \t]*message\/(global-)?delivery-status/im.exec(raw);
+  if (!part) return [];
+  const rest = raw.slice(part.index);
+  const end = rest.search(/\n--/);
+  const fields = end === -1 ? rest : rest.slice(0, end);
+  return fields.split(/\r?\n(?:[ \t]*\r?\n)+/).flatMap((block) => {
+    const action = /^Action:[ \t]*(\S*)/im.exec(block)?.[1];
+    if (action === undefined) return [];
+    return [
+      {
+        action: action.toLowerCase(),
+        recipient:
+          /^Final-Recipient:[^;\n]*;[ \t]*([^\r\n]+)/im.exec(block)?.[1]?.trim() ?? null,
+        diagnostic:
+          /^Diagnostic-Code:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)/im.exec(block)?.[1] ?? null,
+      },
+    ];
+  });
+}
+
+/**
+ * What the report says became of the letter, and the group that says it.
+ *
+ * Every group, not the first. A letter goes to one address, but a far server that expanded it (an
+ * alias, a list) reports one group per address it reached, and a `delayed` or `relayed` group
+ * ahead of a `failed` one would otherwise hide the failure (review, 2026-12-04). So any failure, or
+ * any value outside the RFC, makes the report a failure; it is a delay only when nothing failed.
+ * The deciding group is also where the address and the reason are read from, so a report never
+ * retires the address that was reached over the one that failed.
+ */
+function verdictOf(raw: string): {
+  action: ReportAction | "delivered";
+  group?: RecipientGroup;
+} {
+  const groups = groupsOf(raw);
+  if (groups.length === 0) return { action: "failed" };
+  const failed = groups.find((g) => g.action !== "delayed" && !SUCCESS_ACTIONS.has(g.action));
+  if (failed) return { action: "failed", group: failed };
+  const delayed = groups.find((g) => g.action === "delayed");
+  return delayed ? { action: "delayed", group: delayed } : { action: "delivered" };
+}
+
+/**
+ * Read one report. Returns null when the message is not one, names no failed address, or says the
+ * letter arrived.
  *
  * The join key is taken from `References:` — the original `Message-ID`, quoted back — with the
  * failed address as the fallback the caller matches on when it is absent.
  */
 export function parseBounce(raw: string): Bounce | null {
   if (!isDeliveryReport(raw)) return null;
+  const { action, group } = verdictOf(raw);
+  if (action === "delivered") return null;
 
+  // the deciding group's own fields when there is one, never another group's
   const email =
     HEADER(raw, "x-failed-recipients") ??
-    /^Final-Recipient:\s*[^;]*;\s*(.+)$/im.exec(raw)?.[1]?.trim() ??
+    (group ? group.recipient : /^Final-Recipient:\s*[^;]*;\s*(.+)$/im.exec(raw)?.[1]?.trim()) ??
     null;
   if (!email) return null;
 
   const diagRaw =
-    /^Diagnostic-Code:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)/im.exec(raw)?.[1] ??
+    (group
+      ? group.diagnostic
+      : /^Diagnostic-Code:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)/im.exec(raw)?.[1]) ??
     /SMTP error from remote mail server[^\n]*\n((?:[ \t]+[^\n]+\n?)+)/i.exec(raw)?.[1] ??
     "";
   const diagnostic = tidy(diagRaw);
@@ -180,5 +269,6 @@ export function parseBounce(raw: string): Bounce | null {
     ...classify(diagnostic),
     reason: diagnostic || "The receiving server gave no reason.",
     stage: stageOf(raw),
+    action,
   };
 }

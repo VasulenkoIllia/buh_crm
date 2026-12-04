@@ -31,7 +31,39 @@ export interface SweepResult {
   matched: number;
   unmatched: number;
   retired: number;
+  /** delay warnings read and left alone (`Action: delayed`) */
+  delayed: number;
   error?: string;
+}
+
+/**
+ * A delay warning: the relay is still retrying, so nothing is known about the letter yet.
+ *
+ * Left alone (owner, 2026-12-04): it marked letters Not delivered for ever, though most of them
+ * arrive on a later try. The letter keeps its state; if the relay gives up, its final report marks
+ * it then. This line is the warning's one trace, so it names the letter the report would have
+ * marked, found the same way, read-only: the key alone is `-` when a server strips `References:`
+ * (review, 2026-12-04). Ids, the code and the message's place in the mailbox; the address stays
+ * out of the server log.
+ *
+ * The lookup is only for this line, so its failure is caught and said here rather than thrown: it
+ * must not record the mailbox as unreadable and hold the bookmark on a report that marks nothing.
+ */
+async function noteDelay(mailbox: string, uid: number, bounce: Bounce): Promise<void> {
+  let letter = "-";
+  try {
+    const hit = await findLetter(bounce, new Date());
+    if (hit) letter = `${hit.letter.kind}:${hit.letter.id} by=${hit.by}`;
+  } catch (err) {
+    letter = "lookup-failed";
+    console.error(
+      `[mailouts] could not look up the letter of a delay warning, uid=${uid}:`,
+      err,
+    );
+  }
+  console.info(
+    `[mailouts] delay warning left alone, mailbox=${mailbox} uid=${uid} key=${bounce.messageId ?? "-"} letter=${letter} code=${bounce.code || "-"}`,
+  );
 }
 
 /**
@@ -56,10 +88,11 @@ async function findLetter(bounce: Bounce, arrivedAt: Date) {
  * Mark the letter not delivered, and say whose client the address belongs to.
  *
  * An invoice letter also tells whoever sent it (owner, 2026-12-04): they pressed Send and moved
- * on, and the client is waiting on a bill that never came. Whatever the kind, as the card says Not
- * delivered whatever the kind: a relay that gives up after days of retries reports the last 4xx it
- * heard, which reads `transient` while the letter is dead (review, 2026-12-04). Deduped by the
- * letter, so a report read twice, or a refusal after a delay, tells them once.
+ * on, and the client is waiting on a bill that never came. Told whatever the kind, as the card says
+ * Not delivered for every kind: a relay that gives up after days of retries reports the last 4xx it
+ * heard, which reads `transient` while the letter is dead (review, 2026-12-04). A delay warning
+ * that says so (`Action: delayed`) never gets here (`noteDelay`). Deduped by the letter, so a report
+ * read twice tells them once.
  */
 async function markLetter(letter: repo.LetterRef, bounce: Bounce): Promise<string> {
   const facts = { reason: sentence(bounce), bounceCode: bounce.code, bounceKind: bounce.kind };
@@ -119,6 +152,7 @@ async function sweepMailbox(
     matched: 0,
     unmatched: 0,
     retired: 0,
+    delayed: 0,
   };
   try {
     const { uidValidity, messages } = await read(credentials, account.bounceLastUid);
@@ -130,7 +164,10 @@ async function sweepMailbox(
     for (const message of messages) {
       out.read += 1;
       const bounce = parseBounce(message.source);
-      if (bounce) {
+      if (bounce?.action === "delayed") {
+        out.delayed += 1;
+        await noteDelay(account.name, message.uid, bounce);
+      } else if (bounce) {
         const hit = await findLetter(bounce, new Date());
         if (!hit) {
           out.unmatched += 1;
@@ -234,6 +271,7 @@ export async function readBounces(
         matched: 0,
         unmatched: 0,
         retired: 0,
+        delayed: 0,
         error: said,
       });
       await repo.recordSweep(account.id, { bounceError: said.slice(0, 300) }).catch(() => {});

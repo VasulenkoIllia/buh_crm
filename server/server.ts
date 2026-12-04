@@ -156,6 +156,7 @@ async function main() {
     run: async () => {
       const results = await sweepBounces();
       let matched = 0;
+      let delayed = 0;
       let unreadable = 0;
       for (const r of results) {
         if (r.error) {
@@ -163,13 +164,17 @@ async function main() {
           unreadable++;
         } else {
           matched += r.matched;
+          delayed += r.delayed;
           if (r.matched || r.retired) app.log.info({ ...r }, "delivery reports applied");
+          else if (r.delayed) app.log.info({ ...r }, "delay warnings left alone");
         }
       }
+      const came = matched > 0 ? `${plural(matched, "letter")} came back` : "Nothing came back";
       // an unreadable mailbox is a SKIP, not a crash: the other mailboxes were read fine, and
       // `ops_mailbox_broken` already tells somebody which one it was
       return {
-        note: matched > 0 ? `${plural(matched, "letter")} came back` : "Nothing came back",
+        // a delay warning marks nothing (2026-12-04), so the run's note is the one place it shows
+        note: delayed > 0 ? `${came}, ${plural(delayed, "delay warning")} left alone` : came,
         skipped: unreadable,
         did: matched,
       };

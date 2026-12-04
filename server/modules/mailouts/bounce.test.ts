@@ -74,10 +74,170 @@ describe("reading a real delivery report", () => {
   });
 });
 
+/**
+ * `Action:` decides whether the letter is dead; the code cannot. The two reports here are
+ * SYNTHETIC (see the fixtures' README): no real delay warning had arrived when this was written,
+ * and they test only the field whose meaning RFC 3464 fixes.
+ */
+describe("what a report says became of the letter", () => {
+  const REAL = [
+    "gmail-550-5.1.1-no-such-user",
+    "gmail-550-5.1.1-repeat",
+    "google-550-5.1.1-no-such-user",
+    "yahoo-552-no-enhanced-code",
+    "ukrnet-554-5.3.0-helo",
+    "ukrnet-554-5.3.0-helo-repeat",
+  ];
+
+  it("reads every real report as a final failure", () => {
+    for (const name of REAL) expect(parseBounce(fixture(name))?.action, name).toBe("failed");
+  });
+
+  /** The bug this field fixes: the same 4xx as the failure, on a letter that may yet arrive. */
+  it("knows a delay warning from a failure carrying the same code", () => {
+    const delayed = parseBounce(fixture("synthetic-delayed-451-4.7.1"))!;
+    const failed = parseBounce(fixture("synthetic-failed-451-4.7.1"))!;
+    expect(delayed.action).toBe("delayed");
+    expect(failed.action).toBe("failed");
+    for (const b of [delayed, failed]) {
+      expect(b.email).toBe("slowpoke@greylist.example");
+      expect(b.messageId).toBe("<2d6c9a40-58e1-4b7f-a3d2-0f9e17c4b865@firm.example>");
+      expect(b.code).toBe("4.7.1");
+      expect(b.stage).toBe("RCPT TO");
+    }
+  });
+
+  /** The relay gave up, so the letter is dead; the far server only ever said "not now". */
+  it("never reads a final 4xx as a dead address", () => {
+    expect(parseBounce(fixture("synthetic-failed-451-4.7.1"))!.kind).toBe("transient");
+    const userUnknown = fixture("synthetic-failed-451-4.7.1").replace(
+      /451 4\.7\.1 Greylisted, please try again later/g,
+      "450 4.1.1 User unknown",
+    );
+    expect(parseBounce(userUnknown)!.kind).toBe("transient");
+  });
+
+  /**
+   * A report that cannot say what it is must not be the one that hides a dead letter. The cost,
+   * named in `ReportAction`: a plain-text delay warning would still mark its letter.
+   */
+  it("reads a report with no Action, or an unreadable one, as a failure", () => {
+    const bare = fixture("gmail-550-5.1.1-no-such-user").replace(/^Action:.*\n/im, "");
+    expect(bare).not.toMatch(/^Action:/im);
+    expect(parseBounce(bare)?.action).toBe("failed");
+    const odd = fixture("gmail-550-5.1.1-no-such-user").replace(
+      "Action: failed",
+      "Action: x-gone",
+    );
+    expect(parseBounce(odd)?.action).toBe("failed");
+  });
+
+  /** The CRM never asks for success notices, but one that arrives is no bounce. */
+  it("passes a success notice by", () => {
+    for (const value of ["delivered", "relayed", "expanded"]) {
+      const notice = fixture("gmail-550-5.1.1-no-such-user").replace(
+        "Action: failed",
+        `Action: ${value}`,
+      );
+      expect(parseBounce(notice), value).toBeNull();
+    }
+  });
+
+  /** Free text around the report must not decide whether a letter is dead. */
+  it("reads Action only inside the delivery-status part", () => {
+    const planted = fixture("gmail-550-5.1.1-no-such-user")
+      .replace("Action: failed\n", "")
+      .replace(
+        "This message was created automatically",
+        "Action: delayed\nThis message was created automatically",
+      )
+      .replace("Message-ID: <73bf", "Action: delayed\nMessage-ID: <73bf");
+    expect(planted.match(/^Action: delayed$/gm)).toHaveLength(2);
+    expect(parseBounce(planted)?.action).toBe("failed");
+    const shouted = fixture("synthetic-delayed-451-4.7.1").replace(
+      "Action: delayed",
+      "ACTION: Delayed",
+    );
+    expect(parseBounce(shouted)?.action).toBe("delayed");
+  });
+
+  /**
+   * A far server that expanded the address (an alias, a list) reports a group per address it
+   * reached. A delay or a relay ahead of a failure must not hide the failure, and the address and
+   * reason are the failed group's: retiring the address that was reached would lose a live one.
+   */
+  it("reads a failure in any group, and blames that group's address", () => {
+    // the far server's own report: no X-Failed-Recipients, which only Exim writes
+    const ahead = (name: string, group: string) =>
+      fixture(name)
+        .replace(/^X-Failed-Recipients:.*\n/m, "")
+        .replace(/^Action: (\w+)$/m, `${group}\n\nAction: $1`);
+    const reached = "Final-Recipient: rfc822;reached@list.example";
+
+    const afterRelay = parseBounce(
+      ahead("gmail-550-5.1.1-no-such-user", `Action: relayed\n${reached}\nStatus: 2.0.0`),
+    );
+    expect(afterRelay).toMatchObject({
+      action: "failed",
+      email: "nosuchuser@gmail.example",
+      kind: "address",
+    });
+
+    const afterDelay = parseBounce(
+      ahead(
+        "gmail-550-5.1.1-no-such-user",
+        `Action: delayed\n${reached}\nStatus: 4.0.0\nDiagnostic-Code: smtp; 451 4.7.1 Try later`,
+      ),
+    );
+    expect(afterDelay).toMatchObject({
+      action: "failed",
+      email: "nosuchuser@gmail.example",
+      kind: "address",
+      code: "5.1.1",
+    });
+
+    const afterExpansion = parseBounce(
+      ahead("synthetic-delayed-451-4.7.1", `Action: expanded\n${reached}\nStatus: 2.0.0`),
+    );
+    expect(afterExpansion).toMatchObject({
+      action: "delayed",
+      email: "slowpoke@greylist.example",
+    });
+
+    // a line with no readable value is unknown, so a failure, never a quiet delay
+    for (const line of ["Action:", "Action: 5.1.1"]) {
+      const unreadable = parseBounce(
+        ahead("synthetic-delayed-451-4.7.1", `${line}\n${reached}`),
+      );
+      expect(unreadable?.action, line).toBe("failed");
+    }
+  });
+
+  /** IMAP hands over CRLF; the fixtures are LF. */
+  it("reads the same verdicts from CRLF mail", () => {
+    const crlf = (name: string) => fixture(name).replace(/\n/g, "\r\n");
+    expect(parseBounce(crlf("synthetic-delayed-451-4.7.1"))?.action).toBe("delayed");
+    expect(parseBounce(crlf("synthetic-failed-451-4.7.1"))?.action).toBe("failed");
+  });
+
+  it("reads the international part, and a part left unterminated", () => {
+    const global = fixture("synthetic-delayed-451-4.7.1").replace(
+      "Content-type: message/delivery-status",
+      "Content-Type: message/global-delivery-status",
+    );
+    expect(parseBounce(global)?.action).toBe("delayed");
+    const source = fixture("synthetic-delayed-451-4.7.1");
+    const cut = source.slice(0, source.indexOf("Will-Retry-Until:"));
+    expect(cut.slice(cut.indexOf("message/delivery-status"))).not.toMatch(/\n--/);
+    expect(parseBounce(cut)?.action).toBe("delayed");
+  });
+});
+
 describe("what a diagnostic means", () => {
   it("never retires an address over a transient failure", () => {
     expect(classify("451 4.7.1 Greylisted, try again later").kind).toBe("transient");
     expect(classify("421 4.3.2 Service not available").kind).toBe("transient");
+    expect(classify("450 4.1.1 User unknown").kind).toBe("transient");
   });
 
   /** A full mailbox EXISTS. Retiring it loses a client over a week of holiday photographs. */
